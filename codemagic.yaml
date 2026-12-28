@@ -89,8 +89,17 @@ workflows:
           if source.count(before) != 1:
               raise SystemExit("Pinned raylib integration changed; refusing to patch")
           path.write_text(source.replace(before, after, 1))
+          # Add the first standalone iPhone diagnostic app after the runtime targets.
+          root = Path("upstream/CMakeLists.txt")
+          root.write_text(root.read_text() + """
+          if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND DEFINED PS2X_IOS_PROBE_SOURCE_DIR)
+              enable_language(OBJC)
+              add_subdirectory("${PS2X_IOS_PROBE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/ios-probe")
+          endif()
+          """)
           PY
           cmake -S upstream -B runtime-build -G Ninja \
+            -DPS2X_IOS_PROBE_SOURCE_DIR="$PWD/ios-probe" \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 \
             -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_BUILD_TYPE=Debug \
@@ -162,6 +171,36 @@ workflows:
           xcrun vtool -show-build "$obj" | tee diagnostics/platform.txt
           grep -E 'platform[[:space:]]+IOS([[:space:]]|$)' diagnostics/platform.txt
           echo 'PASS: generic iPhoneOS static runtime compiled; no app linking, signing, or game data tested.' | tee diagnostics/result.txt
+      - name: Link the native Runtime Lab iPhone application
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          cmake --build runtime-build --target RuntimeLab --parallel 4 --verbose -- -k 0 2>&1 | tee diagnostics/app-link.log
+      - name: Verify and package the unsigned iPhone IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          app="$(find runtime-build -type d -name RuntimeLab.app -print -quit)"
+          test -n "$app"
+          exe="$app/RuntimeLab"
+          test -f "$exe"
+          plutil -lint "$app/Info.plist"
+          xcrun lipo -verify_arch arm64 "$exe"
+          xcrun vtool -show-build "$exe" | tee diagnostics/app-platform.txt
+          grep -E 'platform[[:space:]]+IOS([[:space:]]|$)' diagnostics/app-platform.txt
+          xcrun otool -L "$exe" | tee diagnostics/app-libraries.txt
+          mkdir -p ipa-staging/Payload artifacts
+          ditto "$app" ipa-staging/Payload/RuntimeLab.app
+          (
+            cd ipa-staging
+            zip -qry "$CM_BUILD_DIR/artifacts/RuntimeLab-unsigned.ipa" Payload
+          )
+          unzip -tq artifacts/RuntimeLab-unsigned.ipa
+          unzip -Z1 artifacts/RuntimeLab-unsigned.ipa | tee diagnostics/ipa-contents.txt
+          grep -Fx 'Payload/RuntimeLab.app/RuntimeLab' diagnostics/ipa-contents.txt
+          grep -Fx 'Payload/RuntimeLab.app/Info.plist' diagnostics/ipa-contents.txt
+          echo 'PASS: ARM64 iPhoneOS diagnostic app packaged. Device signing and runtime execution are not tested.' | tee diagnostics/app-result.txt
     artifacts:
       - diagnostics/*.txt
       - diagnostics/*.log
+      - artifacts/*.ipa

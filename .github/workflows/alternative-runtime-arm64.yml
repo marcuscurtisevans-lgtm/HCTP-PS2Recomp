@@ -1,0 +1,58 @@
+name: Alternative PS2 runtime ARM64 feasibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-port]
+    paths:
+      - '.github/workflows/alternative-runtime-arm64.yml'
+permissions:
+  contents: read
+jobs:
+  runtime-arm64:
+    name: Compile upstream runtime on Linux ARM64 (no game)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ran-j/PS2Recomp
+          ref: d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify toolchain and pinned revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git -C upstream rev-parse HEAD)" = 'd21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9'
+          cmake --version
+          c++ --version
+      - name: Install upstream Linux graphics build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev
+      - name: Configure only the generic runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S upstream -B runtime-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DPS2X_BUILD_RECOMP=OFF -DPS2X_BUILD_ANALYZER=OFF \
+            -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF \
+            -DPS2X_BUILD_RUNTIME=ON -DPS2X_ENABLE_FFMPEG=OFF \
+            -DPS2X_ENABLE_DEBUG_UI=OFF -DPS2X_ENABLE_SCCACHE=OFF \
+            -DPS2X_ENABLE_RUNNER_PCH=OFF
+      - name: Build generic static runtime
+        run: cmake --build runtime-build --target ps2_runtime --parallel 2
+      - name: Verify actual ARM64 compiler output
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find runtime-build -name libps2_runtime.a -print -quit)"
+          test -n "$archive"
+          obj="$(find runtime-build -path '*/ps2_runtime.dir/*' -name '*.o' -print -quit)"
+          test -n "$obj"
+          readelf -h "$obj"
+          readelf -h "$obj" | grep -q 'AArch64'
+          echo 'Generic Linux ARM64 runtime compiled. This does not establish iOS or game compatibility.'

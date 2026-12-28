@@ -6,6 +6,12 @@ workflows:
     environment:
       xcode: latest
     scripts:
+      - name: Install Ninja if missing
+        script: |
+          set -euo pipefail
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
       - name: Check Apple build tools
         script: |
           set -euo pipefail

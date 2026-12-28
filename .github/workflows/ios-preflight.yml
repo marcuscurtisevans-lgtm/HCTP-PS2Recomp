@@ -1,0 +1,22 @@
+name: iOS dependency diagnostics
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-port]
+    paths:
+      - '.github/workflows/ios-preflight.yml'
+      - 'tools/ios-preflight.sh'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect Xcode and iOS SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          cmake --version
+      - name: Check HCTP dependencies
+        run: bash tools/ios-preflight.sh

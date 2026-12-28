@@ -73,6 +73,19 @@ workflows:
           after = before.replace("    RUNTIME DESTINATION bin", "    BUNDLE DESTINATION .\n    RUNTIME DESTINATION bin")
           if source.count(before) != 1:
               raise SystemExit("Pinned runtime install rule changed; refusing to patch")
+          source = source.replace(before, after, 1)
+          # raylib 5.5 builds raudio.c as C by default. On iOS its bundled
+          # miniaudio implementation imports AVFoundation and uses Objective-C.
+          # Only change that translation unit, not the entire C/C++ runtime.
+          before = "    FetchContent_MakeAvailable(raylib)"
+          after = before + """
+              if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+                  set_property(SOURCE "${raylib_SOURCE_DIR}/src/raudio.c"
+                      TARGET_DIRECTORY raylib APPEND PROPERTY COMPILE_OPTIONS
+                      -x objective-c)
+              endif()"""
+          if source.count(before) != 1:
+              raise SystemExit("Pinned raylib integration changed; refusing to patch")
           path.write_text(source.replace(before, after, 1))
           PY
           cmake -S upstream -B runtime-build -G Ninja \
@@ -85,7 +98,25 @@ workflows:
             -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF \
             -DPS2X_BUILD_RUNTIME=ON -DPS2X_ENABLE_FFMPEG=OFF \
             -DPS2X_ENABLE_DEBUG_UI=OFF -DPS2X_ENABLE_SCCACHE=OFF 2>&1 | tee diagnostics/runtime-configure.log
-          cmake --build runtime-build --target ps2_runtime --parallel 4 2>&1 | tee diagnostics/runtime-build.log
+          # Confirm the generated compiler command uses Objective-C for audio.
+          python3 - <<'PY' | tee diagnostics/raylib-audio-compile.txt
+          import json
+          import shlex
+          from pathlib import Path
+          commands = json.loads(Path("runtime-build/compile_commands.json").read_text())
+          audio = [entry for entry in commands
+                   if Path(entry["file"]).name == "raudio.c"
+                   and "raylib-src" in Path(entry["file"]).parts]
+          if not audio:
+              raise SystemExit("Could not locate raylib audio compiler command")
+          for entry in audio:
+              args = entry.get("arguments") or shlex.split(entry["command"])
+              languages = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-x"]
+              if not languages or languages[-1] != "objective-c":
+                  raise SystemExit(f"Unexpected audio compiler language: {languages}")
+              print("PASS: raylib raudio.c will compile as Objective-C")
+          PY
+          cmake --build runtime-build --target ps2_runtime --parallel 4 --verbose 2>&1 | tee diagnostics/runtime-build.log
       - name: Verify native iPhoneOS ARM64 object format
         script: |
           set -euo pipefail

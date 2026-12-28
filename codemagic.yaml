@@ -1,0 +1,81 @@
+workflows:
+  iphone-runtime-probe:
+    name: iPhone ARM64 runtime compatibility (unsigned diagnostic)
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    environment:
+      xcode: latest
+    scripts:
+      - name: Check Apple build tools
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          mkdir -p diagnostics
+          {
+            uname -m
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-path
+            xcrun --sdk iphoneos --show-sdk-version
+            cmake --version
+            ninja --version
+          } | tee diagnostics/toolchain.txt
+      - name: Get pinned public runtime and mobile platform library
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          fetch_pinned() {
+            local url="$1" revision="$2" dest="$3"
+            git init "$dest"
+            git -C "$dest" remote add origin "$url"
+            git -C "$dest" fetch --depth 1 origin "$revision"
+            git -C "$dest" checkout --detach FETCH_HEAD
+            test "$(git -C "$dest" rev-parse HEAD)" = "$revision"
+            git -C "$dest" submodule update --init --recursive --depth 1
+          }
+          fetch_pinned https://github.com/ran-j/PS2Recomp.git d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9 upstream
+          fetch_pinned https://github.com/libsdl-org/SDL.git 5d249570393f7a37e037abf22cd6012a4cc56a71 sdl2
+      - name: Cross-compile SDL2 for Apple iPhoneOS
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          cmake -S sdl2 -B sdl-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$PWD/sdl-install" 2>&1 | tee diagnostics/sdl-configure.log
+          cmake --build sdl-build --parallel 4 2>&1 | tee diagnostics/sdl-build.log
+          cmake --install sdl-build 2>&1 | tee diagnostics/sdl-install.log
+      - name: Compile the generic runtime using SDL and GLES
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          sdl_config="$(find "$PWD/sdl-install" -name SDL2Config.cmake -print -quit)"
+          test -n "$sdl_config"
+          cmake -S upstream -B runtime-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DPLATFORM=SDL '-DOPENGL_VERSION=ES 2.0' -DSDL2_DIR="$(dirname "$sdl_config")" \
+            -DPS2X_BUILD_RECOMP=OFF -DPS2X_BUILD_ANALYZER=OFF \
+            -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF \
+            -DPS2X_BUILD_RUNTIME=ON -DPS2X_ENABLE_FFMPEG=OFF \
+            -DPS2X_ENABLE_DEBUG_UI=OFF -DPS2X_ENABLE_SCCACHE=OFF 2>&1 | tee diagnostics/runtime-configure.log
+          cmake --build runtime-build --target ps2_runtime --parallel 4 2>&1 | tee diagnostics/runtime-build.log
+      - name: Verify native iPhoneOS ARM64 object format
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          archive="$(find runtime-build -name libps2_runtime.a -print -quit)"
+          test -n "$archive"
+          xcrun lipo -verify_arch arm64 "$archive"
+          obj="$(find runtime-build -path '*/ps2_runtime.dir/*' -name '*.o' -print -quit)"
+          test -n "$obj"
+          xcrun vtool -show-build "$obj" | tee diagnostics/platform.txt
+          grep -E 'platform[[:space:]]+IOS([[:space:]]|$)' diagnostics/platform.txt
+          echo 'PASS: generic iPhoneOS static runtime compiled; no app linking, signing, or game data tested.' | tee diagnostics/result.txt
+    artifacts:
+      - diagnostics/*.txt
+      - diagnostics/*.log

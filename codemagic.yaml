@@ -200,7 +200,16 @@ workflows:
           grep -Fx 'Payload/RuntimeLab.app/RuntimeLab' diagnostics/ipa-contents.txt
           grep -Fx 'Payload/RuntimeLab.app/Info.plist' diagnostics/ipa-contents.txt
           echo 'PASS: ARM64 iPhoneOS diagnostic app packaged. Device signing and runtime execution are not tested.' | tee diagnostics/app-result.txt
+      - name: Create downloadable ZIP containing unsigned IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/artifacts"
+          test -f RuntimeLab-unsigned.ipa
+          zip -q RuntimeLab-unsigned.zip RuntimeLab-unsigned.ipa
+          unzip -tq RuntimeLab-unsigned.zip
+          unzip -Z1 RuntimeLab-unsigned.zip | grep -Fx 'RuntimeLab-unsigned.ipa'
     artifacts:
       - diagnostics/*.txt
       - diagnostics/*.log
       - artifacts/*.ipa
+      - artifacts/RuntimeLab-unsigned.zip

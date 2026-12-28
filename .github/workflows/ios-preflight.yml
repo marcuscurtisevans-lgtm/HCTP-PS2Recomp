@@ -1,6 +1,16 @@
 name: iOS dependency diagnostics
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner for the iPhone SDK check'
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
+          - macos-26
   push:
     branches: [ios-port]
     paths:
@@ -9,14 +19,57 @@ on:
 permissions:
   contents: read
 jobs:
-  preflight:
-    runs-on: macos-15
+  repository-inventory:
+    name: Repository inventory (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect Xcode and iOS SDK
+        with:
+          persist-credentials: false
+      - name: Check source and script independently of macOS
+        shell: bash
         run: |
+          set -euo pipefail
+          bash -n tools/ios-preflight.sh
+          for f in config/game.toml src/game/glb_model.cpp src/game/mod_packs.cpp src/game/vu1_native_overrides.cpp; do
+            test -f "$f"
+            printf 'OK %s\n' "$f"
+          done
+          if [ ! -f sdk/cmake/Ps2Recomp.cmake ]; then
+            echo "::warning::PS2 SDK is not present in this checkout; full compilation is not ready."
+          fi
+          if [ ! -d generated/game ]; then
+            echo "::notice::Generated game sources are not present. No game data is required for this diagnostic."
+          fi
+  apple-sdk:
+    name: iPhone ARM64 cross-compilation check
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect actual Mac and iPhoneOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
           cmake --version
-      - name: Check HCTP dependencies
+      - name: Compile and link an ARM64 iPhoneOS test executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf 'int main(void) { return 0; }\n' > "$tmp/probe.c"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$sdk" -miphoneos-version-min=18.0 "$tmp/probe.c" -o "$tmp/probe"
+          xcrun lipo -verify_arch arm64 "$tmp/probe"
+          file "$tmp/probe"
+          echo 'PASS: Apple toolchain produced an ARM64 iPhoneOS executable.'
+      - name: Check project dependencies (separate from toolchain test)
         run: bash tools/ios-preflight.sh

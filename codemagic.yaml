@@ -59,6 +59,22 @@ workflows:
           cd "$CM_BUILD_DIR"
           sdl_config="$(find "$PWD/sdl-install" -name SDL2Config.cmake -print -quit)"
           test -n "$sdl_config"
+          # CMake treats the generic runner as an app bundle on iOS even
+          # though this diagnostic only builds the static runtime library.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("upstream/ps2xRuntime/CMakeLists.txt")
+          source = path.read_text()
+          before = """install(TARGETS ps2_runtime ps2EntryRunner
+              RUNTIME DESTINATION bin
+              LIBRARY DESTINATION lib
+              ARCHIVE DESTINATION lib
+          )"""
+          after = before.replace("    RUNTIME DESTINATION bin", "    BUNDLE DESTINATION .\n    RUNTIME DESTINATION bin")
+          if source.count(before) != 1:
+              raise SystemExit("Pinned runtime install rule changed; refusing to patch")
+          path.write_text(source.replace(before, after, 1))
+          PY
           cmake -S upstream -B runtime-build -G Ninja \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 \
             -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \

@@ -18,6 +18,8 @@ workflows:
           cd "$CM_BUILD_DIR"
           mkdir -p diagnostics
           {
+            printf "Project commit: "
+            git rev-parse HEAD
             uname -m
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-path
@@ -116,7 +118,38 @@ workflows:
                   raise SystemExit(f"Unexpected audio compiler language: {languages}")
               print("PASS: raylib raudio.c will compile as Objective-C")
           PY
-          cmake --build runtime-build --target ps2_runtime --parallel 4 --verbose 2>&1 | tee diagnostics/runtime-build.log
+          # Keep compiling independent objects after an error so one build
+          # reveals multiple blockers. Preserve Ninja's exit status.
+          if cmake --build runtime-build --target ps2_runtime --parallel 4 --verbose -- -k 0 2>&1 | tee diagnostics/runtime-build.log; then
+            echo 'PASS: all generic runtime targets compiled.' | tee diagnostics/runtime-errors.txt
+          else
+            status=$?
+            python3 - <<'PY' | tee diagnostics/runtime-errors.txt
+          import re
+          from pathlib import Path
+          lines = Path("diagnostics/runtime-build.log").read_text(errors="replace").splitlines()
+          errors = []
+          for line in lines:
+              if re.search(r"(?:^|:\s)(?:fatal )?error:", line) or line.startswith("FAILED:"):
+                  if line not in errors:
+                      errors.append(line)
+          failed = [line for line in errors if line.startswith("FAILED:")]
+          print(f"Build failed: {len(failed)} independent failed Ninja commands.")
+          # List every failed target first; then include the most useful error
+          # messages. The full verbose build log remains an artifact.
+          for line in failed:
+              print(line)
+          print("Compiler errors (first 60 unique messages):")
+          compiler_errors = [line for line in errors if not line.startswith("FAILED:")]
+          for line in compiler_errors[:60]:
+              print(line)
+          if len(compiler_errors) > 60:
+              print(f"... {len(compiler_errors) - 60} further messages in runtime-build.log")
+          if not errors:
+              print("No structured compiler errors found; see runtime-build.log.")
+          PY
+            exit "$status"
+          fi
       - name: Verify native iPhoneOS ARM64 object format
         script: |
           set -euo pipefail

@@ -1,0 +1,104 @@
+name: Experimental mobile graphics and iPhone runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-port]
+    paths:
+      - '.github/workflows/mobile-runtime-probe.yml'
+permissions:
+  contents: read
+jobs:
+  linux-sdl:
+    name: Generic runtime with SDL and GLES on Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ran-j/PS2Recomp
+          ref: d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Install mobile graphics development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libsdl2-dev libgles2-mesa-dev
+      - name: Replace the default desktop renderer selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          cmake -S upstream -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug -DPLATFORM=SDL '-DOPENGL_VERSION=ES 2.0' \
+            -DPS2X_BUILD_RECOMP=OFF -DPS2X_BUILD_ANALYZER=OFF \
+            -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF \
+            -DPS2X_BUILD_RUNTIME=ON -DPS2X_ENABLE_FFMPEG=OFF \
+            -DPS2X_ENABLE_DEBUG_UI=OFF -DPS2X_ENABLE_SCCACHE=OFF
+          cmake --build build --target ps2_runtime --parallel 2
+          test -n "$(find build -name libps2_runtime.a -print -quit)"
+  iphone-sdk:
+    name: Experimental iPhoneOS ARM64 static runtime
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ran-j/PS2Recomp
+          ref: d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: libsdl-org/SDL
+          ref: 5d249570393f7a37e037abf22cd6012a4cc56a71
+          path: sdl2
+          persist-credentials: false
+      - name: Verify actual iPhone SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          cmake --version
+      - name: Cross-compile SDL2 for iPhoneOS ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S sdl2 -B sdl-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$PWD/sdl-install"
+          cmake --build sdl-build --parallel 2
+          cmake --install sdl-build
+      - name: Configure and compile generic runtime against the mobile backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdl_config="$(find "$PWD/sdl-install" -name SDL2Config.cmake -print -quit)"
+          test -n "$sdl_config"
+          cmake -S upstream -B build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DPLATFORM=SDL '-DOPENGL_VERSION=ES 2.0' -DSDL2_DIR="$(dirname "$sdl_config")" \
+            -DPS2X_BUILD_RECOMP=OFF -DPS2X_BUILD_ANALYZER=OFF \
+            -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF \
+            -DPS2X_BUILD_RUNTIME=ON -DPS2X_ENABLE_FFMPEG=OFF \
+            -DPS2X_ENABLE_DEBUG_UI=OFF -DPS2X_ENABLE_SCCACHE=OFF
+          cmake --build build --target ps2_runtime --parallel 2
+      - name: Check ARM64 and iPhoneOS Mach-O objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find build -name libps2_runtime.a -print -quit)"
+          test -n "$archive"
+          xcrun lipo -verify_arch arm64 "$archive"
+          obj="$(find build -path '*/ps2_runtime.dir/*' -name '*.o' -print -quit)"
+          test -n "$obj"
+          xcrun vtool -show-build "$obj" | tee platform.txt
+          grep -E 'platform[[:space:]]+IOS([[:space:]]|$)' platform.txt
+          echo 'Static iPhoneOS runtime compiled; app linking and gameplay are not tested.'
